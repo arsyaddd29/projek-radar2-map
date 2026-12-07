@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tap Peta Tujuan &amp; Navigasi ESP32</title>
+  <title>Tap Peta Tujuan &amp; Navigasi ESP32 (Supabase)</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
@@ -114,7 +114,7 @@
   <div class="wrap">
     <div class="card">
       <h1>Tap Peta Untuk Pilih Tujuan</h1>
-      <div class="sub">Hotspot Priabiasaa (STA) - Tap/klik di peta tujuan, tanpa ketik koordinat</div>
+      <div class="sub">GitHub Pages + Supabase REST API (Tanpa Broker MQTT)</div>
       <div id="map"></div>
       <div class="bar">
         <div>
@@ -140,6 +140,15 @@
   </div>
 
   <script>
+    const SUPABASE_URL = 'https://hlclllbxoxdckobdvjvl.supabase.co';
+    const SUPABASE_ANON_KEY = 'hlclllbxoxdckobdvjvl';
+
+    const sbHeaders = {
+      'apikey': SUPABASE_ANON_KEY,
+      'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+      'Content-Type': 'application/json'
+    };
+
     const map = L.map('map').setView([-7.050000, 110.438000], 15);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
@@ -173,30 +182,29 @@
     async function setDestinationFromTap(latVal, lonVal) {
       const msgEl = document.getElementById('targetMsg');
       try {
-        const body = 'lat=' + encodeURIComponent(latVal.toFixed(6)) + '&lon=' + encodeURIComponent(lonVal.toFixed(6));
-        const res = await fetch('/set-target', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: body
+        const roundedLat = Number(latVal.toFixed(6));
+        const roundedLon = Number(lonVal.toFixed(6));
+
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/radar_state?id=eq.1`, {
+          method: 'PATCH',
+          headers: Object.assign({}, sbHeaders, { 'Prefer': 'return=minimal' }),
+          body: JSON.stringify({ dest_lat: roundedLat, dest_lon: roundedLon })
         });
-        const out = await res.json();
-        if (out.ok) {
-          latestDestLat = out.destLat;
-          latestDestLon = out.destLon;
-          destMarker.setLatLng([latestDestLat, latestDestLon])
-            .bindPopup('Tujuan: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6));
-          redrawRoute();
-          msgEl.style.color = '#4ade80';
-          msgEl.textContent = 'Tujuan diset dari tap: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
-          document.getElementById('activeDest').textContent =
-            'Tujuan aktif: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
-        } else {
-          msgEl.style.color = '#f87171';
-          msgEl.textContent = out.message || 'Gagal menyimpan tujuan.';
-        }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+
+        latestDestLat = roundedLat;
+        latestDestLon = roundedLon;
+        destMarker.setLatLng([latestDestLat, latestDestLon])
+          .bindPopup('Tujuan: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6));
+        redrawRoute();
+
+        msgEl.style.color = '#4ade80';
+        msgEl.textContent = 'Tujuan tersimpan ke Supabase: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
+        document.getElementById('activeDest').textContent =
+          'Tujuan aktif: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
       } catch (e) {
         msgEl.style.color = '#f87171';
-        msgEl.textContent = 'Gagal menghubungi ESP32.';
+        msgEl.textContent = 'Gagal menyimpan tujuan ke Supabase.';
       }
     }
 
@@ -213,25 +221,31 @@
     });
 
     async function refreshData() {
+      const msgEl = document.getElementById('targetMsg');
       try {
-        const res = await fetch('/data');
-        const d = await res.json();
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/radar_state?id=eq.1&select=*`, {
+          headers: sbHeaders
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const rows = await res.json();
+        const d = rows && rows[0];
+        if (!d) return;
 
-        latestFix = d.gpsFix;
-        latestLat = d.lat;
-        latestLng = d.lng;
-        latestDestLat = d.destLat;
-        latestDestLon = d.destLon;
-
+        latestDestLat = Number(d.dest_lat ?? -7.050000);
+        latestDestLon = Number(d.dest_lon ?? 110.438000);
         destMarker.setLatLng([latestDestLat, latestDestLon]);
         document.getElementById('activeDest').textContent =
           'Tujuan aktif: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
+
+        latestFix = Boolean(d.gps_fix);
+        latestLat = Number(d.lat || 0);
+        latestLng = Number(d.lng || 0);
 
         const stEl = document.getElementById('gpsStatus');
         if (d.arrived) {
           stEl.textContent = 'TIBA (<=5m)';
           stEl.className = 'val badge-fix';
-        } else if (d.gpsFix) {
+        } else if (latestFix) {
           stEl.textContent = 'GPS FIX';
           stEl.className = 'val badge-fix';
         } else {
@@ -239,21 +253,21 @@
           stEl.className = 'val badge-nofix';
         }
 
-        document.getElementById('sats').textContent = d.sats;
-        document.getElementById('hdg').textContent = d.compassOk
-          ? (d.heading.toFixed(1) + ' deg (' + d.cardinalFull + ')')
+        document.getElementById('sats').textContent = d.sats ?? '-';
+        document.getElementById('hdg').textContent = d.compass_ok
+          ? (Number(d.heading).toFixed(1) + ' deg (' + (d.cardinal_full || '') + ')')
           : 'OFF';
-        document.getElementById('brgDist').textContent = d.gpsFix
-          ? (d.bearing.toFixed(0) + ' deg / ' + d.distM.toFixed(1) + ' m')
+        document.getElementById('brgDist').textContent = latestFix
+          ? (Number(d.bearing).toFixed(0) + ' deg / ' + Number(d.dist_m).toFixed(1) + ' m')
           : '-';
-        document.getElementById('instr').textContent = d.instruction;
-        document.getElementById('curCoord').textContent = d.gpsFix
-          ? (d.lat.toFixed(6) + ', ' + d.lng.toFixed(6))
+        document.getElementById('instr').textContent = d.instruction || '-';
+        document.getElementById('curCoord').textContent = latestFix
+          ? (latestLat.toFixed(6) + ', ' + latestLng.toFixed(6))
           : '-';
 
-        if (d.gpsFix) {
+        if (latestFix) {
           if (!curMarker) {
-            curMarker = L.circleMarker([d.lat, d.lng], {
+            curMarker = L.circleMarker([latestLat, latestLng], {
               radius: 8,
               color: '#0f172a',
               weight: 2,
@@ -261,26 +275,29 @@
               fillOpacity: 0.95
             }).addTo(map).bindPopup('Posisi Anda');
           } else {
-            curMarker.setLatLng([d.lat, d.lng]);
+            curMarker.setLatLng([latestLat, latestLng]);
           }
           if (!firstFixCentered) {
-            map.setView([d.lat, d.lng], 16);
+            map.setView([latestLat, latestLng], 16);
             firstFixCentered = true;
           }
           redrawRoute();
 
-          const coordStr = d.lat.toFixed(6) + ',' + d.lng.toFixed(6);
+          const coordStr = latestLat.toFixed(6) + ',' + latestLng.toFixed(6);
           const gmapsUrl = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(coordStr);
           document.getElementById('gmapsLinkWrap').innerHTML =
             'Buka di Google Maps: <a target="_blank" rel="noopener" href="' + gmapsUrl + '">' + coordStr + '</a>';
         } else {
           document.getElementById('gmapsLinkWrap').textContent = 'Google Maps: Menunggu GPS FIX...';
         }
-      } catch (e) {}
+      } catch (e) {
+        msgEl.style.color = '#f87171';
+        msgEl.textContent = 'Gagal memuat data dari Supabase.';
+      }
     }
 
     refreshData();
-    setInterval(refreshData, 1000);
+    setInterval(refreshData, 1500);
   </script>
 </body>
 </html>
