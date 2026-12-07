@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tap Peta Tujuan &amp; Navigasi ESP32</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      margin: 0;
+      padding: 14px;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .card {
+      background: #1e293b;
+      border-radius: 12px;
+      padding: 15px;
+      margin-bottom: 12px;
+      border: 1px solid #334155;
+    }
+    h1 {
+      font-size: 19px;
+      margin: 0 0 4px 0;
+    }
+    h2 {
+      font-size: 15px;
+      margin: 0 0 8px 0;
+      color: #f8fafc;
+    }
+    .sub {
+      color: #94a3b8;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    #map {
+      width: 100%;
+      height: 340px;
+      border-radius: 10px;
+      border: 1px solid #475569;
+      z-index: 1;
+      touch-action: manipulation;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+      font-size: 12px;
+    }
+    .msg {
+      color: #4ade80;
+      font-weight: bold;
+    }
+    .muted {
+      color: #94a3b8;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .box {
+      background: #0f172a;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #1e293b;
+    }
+    .label {
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .val {
+      font-size: 16px;
+      font-weight: bold;
+      margin-top: 3px;
+      color: #38bdf8;
+    }
+    .badge-fix {
+      color: #4ade80;
+    }
+    .badge-nofix {
+      color: #fbbf24;
+    }
+    button {
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: none;
+      background: #334155;
+      color: #f8fafc;
+      font-weight: bold;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    button:hover {
+      background: #475569;
+    }
+    a {
+      color: #38bdf8;
+      text-decoration: none;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Tap Peta Untuk Pilih Tujuan</h1>
+      <div class="sub">Hotspot Priabiasaa (STA) - Tap/klik di peta tujuan, tanpa ketik koordinat</div>
+      <div id="map"></div>
+      <div class="bar">
+        <div>
+          <div class="msg" id="targetMsg">Tap pada peta untuk mengatur titik tujuan.</div>
+          <div class="muted" id="activeDest">Tujuan aktif: -</div>
+        </div>
+        <button type="button" id="btnCenter">Pusatkan Peta</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Telemetri &amp; Arah</h2>
+      <div class="grid">
+        <div class="box"><div class="label">Status GPS</div><div class="val" id="gpsStatus">MEMUAT...</div></div>
+        <div class="box"><div class="label">Jumlah Satelit</div><div class="val" id="sats">-</div></div>
+        <div class="box"><div class="label">Heading &amp; Mata Angin</div><div class="val" id="hdg">-</div></div>
+        <div class="box"><div class="label">Bearing / Jarak</div><div class="val" id="brgDist">-</div></div>
+        <div class="box"><div class="label">Instruksi Arah</div><div class="val" id="instr">-</div></div>
+        <div class="box"><div class="label">Koordinat Saat Ini</div><div class="val" id="curCoord">-</div></div>
+      </div>
+      <p style="margin-top:12px;margin-bottom:0;font-size:13px" id="gmapsLinkWrap">Google Maps: Menunggu GPS FIX...</p>
+    </div>
+  </div>
+
+  <script>
+    const map = L.map('map').setView([-7.050000, 110.438000], 15);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    let destMarker = L.marker([-7.050000, 110.438000]).addTo(map).bindPopup('Tujuan');
+    let curMarker = null;
+    let routeLine = null;
+    let firstFixCentered = false;
+    let latestFix = false;
+    let latestLat = 0;
+    let latestLng = 0;
+    let latestDestLat = -7.050000;
+    let latestDestLon = 110.438000;
+
+    function redrawRoute() {
+      if (routeLine) {
+        map.removeLayer(routeLine);
+        routeLine = null;
+      }
+      if (latestFix) {
+        routeLine = L.polyline([[latestLat, latestLng], [latestDestLat, latestDestLon]], {
+          color: '#38bdf8',
+          weight: 3,
+          dashArray: '6,6'
+        }).addTo(map);
+      }
+    }
+
+    async function setDestinationFromTap(latVal, lonVal) {
+      const msgEl = document.getElementById('targetMsg');
+      try {
+        const body = 'lat=' + encodeURIComponent(latVal.toFixed(6)) + '&lon=' + encodeURIComponent(lonVal.toFixed(6));
+        const res = await fetch('/set-target', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body
+        });
+        const out = await res.json();
+        if (out.ok) {
+          latestDestLat = out.destLat;
+          latestDestLon = out.destLon;
+          destMarker.setLatLng([latestDestLat, latestDestLon])
+            .bindPopup('Tujuan: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6));
+          redrawRoute();
+          msgEl.style.color = '#4ade80';
+          msgEl.textContent = 'Tujuan diset dari tap: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
+          document.getElementById('activeDest').textContent =
+            'Tujuan aktif: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
+        } else {
+          msgEl.style.color = '#f87171';
+          msgEl.textContent = out.message || 'Gagal menyimpan tujuan.';
+        }
+      } catch (e) {
+        msgEl.style.color = '#f87171';
+        msgEl.textContent = 'Gagal menghubungi ESP32.';
+      }
+    }
+
+    map.on('click', (e) => {
+      setDestinationFromTap(e.latlng.lat, e.latlng.lng);
+    });
+
+    document.getElementById('btnCenter').addEventListener('click', () => {
+      if (latestFix) {
+        map.setView([latestLat, latestLng], 16);
+      } else {
+        map.setView([latestDestLat, latestDestLon], 15);
+      }
+    });
+
+    async function refreshData() {
+      try {
+        const res = await fetch('/data');
+        const d = await res.json();
+
+        latestFix = d.gpsFix;
+        latestLat = d.lat;
+        latestLng = d.lng;
+        latestDestLat = d.destLat;
+        latestDestLon = d.destLon;
+
+        destMarker.setLatLng([latestDestLat, latestDestLon]);
+        document.getElementById('activeDest').textContent =
+          'Tujuan aktif: ' + latestDestLat.toFixed(6) + ', ' + latestDestLon.toFixed(6);
+
+        const stEl = document.getElementById('gpsStatus');
+        if (d.arrived) {
+          stEl.textContent = 'TIBA (<=5m)';
+          stEl.className = 'val badge-fix';
+        } else if (d.gpsFix) {
+          stEl.textContent = 'GPS FIX';
+          stEl.className = 'val badge-fix';
+        } else {
+          stEl.textContent = 'NO FIX';
+          stEl.className = 'val badge-nofix';
+        }
+
+        document.getElementById('sats').textContent = d.sats;
+        document.getElementById('hdg').textContent = d.compassOk
+          ? (d.heading.toFixed(1) + ' deg (' + d.cardinalFull + ')')
+          : 'OFF';
+        document.getElementById('brgDist').textContent = d.gpsFix
+          ? (d.bearing.toFixed(0) + ' deg / ' + d.distM.toFixed(1) + ' m')
+          : '-';
+        document.getElementById('instr').textContent = d.instruction;
+        document.getElementById('curCoord').textContent = d.gpsFix
+          ? (d.lat.toFixed(6) + ', ' + d.lng.toFixed(6))
+          : '-';
+
+        if (d.gpsFix) {
+          if (!curMarker) {
+            curMarker = L.circleMarker([d.lat, d.lng], {
+              radius: 8,
+              color: '#0f172a',
+              weight: 2,
+              fillColor: '#4ade80',
+              fillOpacity: 0.95
+            }).addTo(map).bindPopup('Posisi Anda');
+          } else {
+            curMarker.setLatLng([d.lat, d.lng]);
+          }
+          if (!firstFixCentered) {
+            map.setView([d.lat, d.lng], 16);
+            firstFixCentered = true;
+          }
+          redrawRoute();
+
+          const coordStr = d.lat.toFixed(6) + ',' + d.lng.toFixed(6);
+          const gmapsUrl = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(coordStr);
+          document.getElementById('gmapsLinkWrap').innerHTML =
+            'Buka di Google Maps: <a target="_blank" rel="noopener" href="' + gmapsUrl + '">' + coordStr + '</a>';
+        } else {
+          document.getElementById('gmapsLinkWrap').textContent = 'Google Maps: Menunggu GPS FIX...';
+        }
+      } catch (e) {}
+    }
+
+    refreshData();
+    setInterval(refreshData, 1000);
+  </script>
+</body>
+</html>
